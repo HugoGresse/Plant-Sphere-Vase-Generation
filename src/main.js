@@ -1,39 +1,46 @@
 import '../style.css'
-import {threeSetup} from "./threeSetup.js";
-import {STLExporter} from "three/addons";
-import {VaseRenderer} from "./VaseRenderer.js";
+import { threeSetup } from './threeSetup.js'
+import { fromMesh, mimeType } from './stlExporter/StlExporter.js'
+import { VaseRenderer } from './VaseRenderer.js'
 
-document.querySelector('#app').innerHTML = `
-  <div>
-  <div id="three"></div>
-  <button id="export" style="position: absolute; right: 0; top: 0; padding: 12px; background-color: #7777FF55">export</button>
-  </div>
-`
+const { scene, camera, renderer, controls, stats } = threeSetup(document.getElementById('viewer'))
 
-const {scene, camera, renderer, controls, stats} = threeSetup();
+const vaseRenderer = new VaseRenderer(scene, camera, renderer, controls, stats, document.getElementById('controls'))
 
-new VaseRenderer(scene, camera, renderer, controls, stats)
-    .update()
+vaseRenderer.update()
 
-document.getElementById('export').addEventListener('click', () => {
-    console.log("export")
-    const exporter = new STLExporter();
-    const options = {binary: true}
-    const result = exporter.parse(scene, options);
-    const blob = new Blob([result], {type: 'application/octet-stream'});
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'export.stl';
-    a.click();
-    URL.revokeObjectURL(url);
-});
+const nextPaint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
 
-function animate() {
-    scene.rotation.y += 0.002;
-    requestAnimationFrame(animate);
-    renderer.render(scene, camera);
-    stats.update();
-}
+const exportButton = document.getElementById('export')
 
-animate();
+exportButton.addEventListener('click', async () => {
+    const label = exportButton.textContent
+    exportButton.disabled = true
+    exportButton.textContent = 'Generating high-res STL…'
+    await nextPaint()
+
+    let result
+    try {
+        const mesh = vaseRenderer.buildExportMesh()
+        result = fromMesh(mesh, true)
+        mesh.geometry.dispose()
+    } finally {
+        exportButton.disabled = false
+        exportButton.textContent = label
+    }
+
+    const blob = new Blob([result], { type: mimeType })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = 'plant-pot.stl'
+    a.click()
+    URL.revokeObjectURL(url)
+})
+
+renderer.setAnimationLoop(() => {
+    scene.rotation.y += 0.002
+    controls.update()
+    renderer.render(scene, camera)
+    stats.update()
+})

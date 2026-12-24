@@ -2,14 +2,12 @@ export const Settings = {
 
     cylinderWidth: 30,
     cylinderHeight: 50,
-    cylinderSegment: 32,
 
     color: 0x6666ff,
     lightIntensity: 3,
 
     sphereRadius: 34,
     sphereCount: 9,
-    sphereSegment: 32,
     sphereOffset : 2, // multiply, make the sphere further from the cylender center
 
     bottomOffset : 5,
@@ -18,3 +16,11 @@ export const Settings = {
     verticalRadiusOffset : 1.05, // rotate each sphere layer
 
 }
+
+export const Resolution = {
+    preview: { cylinderSegments: 32, sphereSegments: 24 },
+    export: { cylinderSegments: 128, sphereSegments: 96 },
+}
+
+// Share of the cylinder radius carved by the spheres: lower is invisible, higher leaves a thin spindle
+export const CutDepth = { min: 0.1, max: 0.5 }

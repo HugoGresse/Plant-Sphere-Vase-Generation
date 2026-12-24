@@ -1,28 +1,51 @@
 import { Evaluator, Operation, OperationGroup, SUBTRACTION } from 'three-bvh-csg'
-import { Settings } from '../settings.js'
+import { CutDepth, Resolution, Settings } from '../settings.js'
 import { CylinderGeometry, SphereGeometry } from 'three'
 import { getMaterial } from './getMaterial.js'
 import { GUI } from 'three/addons/libs/lil-gui.module.min.js'
 
+export const sphereCenters = (settings) => {
+    const centers = []
+    const distance = settings.cylinderWidth * settings.sphereOffset
+
+    for (let j = 0; j < settings.layerCount; j++) {
+        const y = settings.cylinderHeight / settings.layerCount * j * 2 * settings.verticalLayerOffset - settings.cylinderHeight / 2 - settings.bottomOffset
+        for (let i = 0; i < settings.sphereCount; i++) {
+            const angle = (i / settings.sphereCount) * 2 * Math.PI + settings.verticalRadiusOffset * j
+            centers.push({ x: distance * Math.cos(angle), y, z: distance * Math.sin(angle) })
+        }
+    }
+
+    return centers
+}
+
+export const cutDepth = ({ cylinderWidth, sphereOffset, sphereRadius }) =>
+    (sphereRadius - cylinderWidth * (sphereOffset - 1)) / cylinderWidth
+
+export const clampCutDepth = (depth) => Math.min(CutDepth.max, Math.max(CutDepth.min, depth))
+
+export const sphereRadiusForDepth = ({ cylinderWidth, sphereOffset }, depth) =>
+    cylinderWidth * (sphereOffset - 1 + depth)
+
+export const sphereRadiusBounds = (settings) => ({
+    min: sphereRadiusForDepth(settings, CutDepth.min),
+    max: sphereRadiusForDepth(settings, CutDepth.max),
+})
+
 export class VaseRenderer {
 
-    baseGeometry = null
-    extrusionGeometry = null
-    holes = []
     renderedFinalGeometry = null
 
-    oldSettings = null
     settings = null
     isUpdating = false
 
-    constructor(scene, camera, renderer, controls, stats) {
+    constructor(scene, camera, renderer, controls, stats, guiContainer) {
         this.scene = scene
         this.camera = camera
         this.renderer = renderer
         this.controls = controls
         this.stats = stats
         this.settings = { ...Settings }
-        this.oldSettings = { ...Settings }
 
         this.evaluator = new Evaluator()
         this.evaluator.attributes = ['position', 'normal']
@@ -30,136 +53,87 @@ export class VaseRenderer {
 
         this.material = getMaterial(this.settings)
 
-        this.gui = new GUI()
+        this.gui = new GUI({ container: guiContainer, title: 'Parameters' })
         this.setupGUI()
+
+        // TODO : replace CSH lib by https://github.com/evanw/csg.js/pull/19
     }
 
     setupGUI() {
-        const base = this.gui.addFolder('base')
-
-        const innerUpdate = () => {
-            if (this.isUpdating) return
-            this.update()
+        const refresh = () => {
+            this.settings = { ...Settings }
+            if (!this.isUpdating) this.update()
         }
 
-        base.add(Settings, 'cylinderSegment', 12, 100).name('segments').onChange(v => {
-            this.settings = { ...Settings, cylinderSegment: v }
-            innerUpdate()
-        })
-        base.add(Settings, 'sphereSegment', 12, 100).name('segments').onChange(v => {
-            this.settings = { ...Settings, sphereSegment: v }
-            innerUpdate()
-        })
+        const keepCutDepth = (previous) => {
+            Settings.sphereRadius = sphereRadiusForDepth(Settings, clampCutDepth(cutDepth(previous)))
+            const { min, max } = sphereRadiusBounds(Settings)
+            sphereRadius.min(min).max(max).updateDisplay()
+        }
 
-        const cylinderFolder = this.gui.addFolder('Cylinder')
-        cylinderFolder.add(Settings, 'cylinderWidth', 20, 40).name('cylinderWidth').onChange(v => {
-            this.settings = { ...Settings, cylinderWidth: v }
+        const body = this.gui.addFolder('Body')
+        body.add(Settings, 'cylinderWidth', 20, 40).name('Radius').onChange(() => {
             // TODO : https://github.com/josdirksen/learning-threejs/blob/master/chapter-05/06-basic-3d-geometries-cylinder.html#L65
-            innerUpdate()
+            keepCutDepth(this.settings)
+            refresh()
         })
 
-        const sphereFolder = this.gui.addFolder('sphere')
-        sphereFolder.add(Settings, 'sphereRadius', 20, 100).name('sphereRadius').onChange(v => {
-            console.log('sphereRadius', v)
-
-            this.settings = { ...Settings, sphereRadius: v }
-            innerUpdate()
+        const cuts = this.gui.addFolder('Sphere cuts')
+        const { min, max } = sphereRadiusBounds(Settings)
+        const sphereRadius = cuts.add(Settings, 'sphereRadius', min, max).decimals(1).name('Radius').onChange(refresh)
+        cuts.add(Settings, 'sphereOffset', 1, 3).name('Distance').onChange(() => {
+            keepCutDepth(this.settings)
+            refresh()
         })
-        sphereFolder.add(Settings, 'sphereOffset', 1, 3).name('sphereOffset').onChange(v => {
-            console.log('sphereOffset', v)
+        cuts.add(Settings, 'sphereCount', 4, 20, 1).name('Per layer').onChange(refresh)
+        cuts.add(Settings, 'verticalLayerOffset', 1, 3).name('Layer spacing').onChange(refresh)
+        cuts.add(Settings, 'verticalRadiusOffset', 1, 2).name('Layer twist').onChange(refresh)
+    }
 
-            this.settings = { ...Settings, sphereOffset: v }
-            innerUpdate()
-        })
-        sphereFolder.add(Settings, 'sphereCount', 4, 20).name('sphereCount').onChange(v => {
-            console.log('sphereCount', v)
-
-            this.settings = { ...Settings, sphereCount: v }
-            innerUpdate()
-        })
-        sphereFolder.add(Settings, 'verticalLayerOffset', 1, 3).name('verticalLayerOffset').onChange(v => {
-            console.log('verticalLayerOffset', v)
-
-            this.settings = { ...Settings, verticalLayerOffset: v }
-            innerUpdate()
-        })
-        sphereFolder.add(Settings, 'verticalRadiusOffset', 1, 2).name('verticalRadiusOffset').onChange(v => {
-            console.log('verticalRadiusOffset', v)
-
-            this.settings = { ...Settings, verticalRadiusOffset: v }
-            innerUpdate()
+    createHoles(sphereGeometry, settings) {
+        return sphereCenters(settings).map(({ x, y, z }) => {
+            const hole = new Operation(sphereGeometry, this.material)
+            hole.position.set(x, y, z)
+            hole.operation = SUBTRACTION
+            return hole
         })
     }
 
-    generateBaseGeometries() {
-        if (this.baseGeometry) this.baseGeometry.dispose()
-        if (this.extrusionGeometry) this.extrusionGeometry.dispose()
-        this.baseGeometry = new CylinderGeometry(this.settings.cylinderWidth, this.settings.cylinderWidth, this.settings.cylinderHeight, this.settings.cylinderSegment)
-        this.extrusionGeometry = new SphereGeometry(this.settings.sphereRadius, this.settings.sphereSegment, this.settings.sphereSegment)
+    buildMesh({ cylinderSegments, sphereSegments }) {
+        const { settings } = this
+        const cylinderGeometry = new CylinderGeometry(settings.cylinderWidth, settings.cylinderWidth, settings.cylinderHeight, cylinderSegments)
+        const sphereGeometry = new SphereGeometry(settings.sphereRadius, sphereSegments, sphereSegments)
+
+        const root = new Operation(cylinderGeometry, this.material)
+        const holes = new OperationGroup()
+        holes.add(...this.createHoles(sphereGeometry, settings))
+        root.add(holes)
+
+        const mesh = this.evaluator.evaluateHierarchy(root)
+        mesh.material = this.material
+
+        cylinderGeometry.dispose()
+        sphereGeometry.dispose()
+
+        return mesh
     }
 
-    makeHolesOperations(geometry, material, settings) {
-        this.holes = []
-
-        if (!this.holes.length) {
-            const radiusOffset = settings.verticalRadiusOffset
-
-            for (let j = 0; j < settings.layerCount; j++) {
-                for (let i = 0; i < settings.sphereCount; i++) {
-                    const angle = (i / settings.sphereCount) * 2 * Math.PI + radiusOffset * j
-                    const x = settings.cylinderWidth * Math.cos(angle) * settings.sphereOffset
-                    const z = settings.cylinderWidth * Math.sin(angle) * settings.sphereOffset
-
-                    const y = settings.cylinderHeight / settings.layerCount * j * 2 * settings.verticalLayerOffset - settings.cylinderHeight / 2 - settings.bottomOffset
-
-                    const hole = new Operation(geometry.clone(), material)
-                    hole.position.set(x, y, z)
-                    hole.operation = SUBTRACTION
-
-                    this.holes.push(hole)
-                }
-            }
-        }
-    }
-
-    processOperations() {
-        const root = new Operation(this.baseGeometry, this.material)
-
-        const operationGroup = new OperationGroup()
-        operationGroup.add(...this.holes)
-
-        root.add(operationGroup)
-
-        return root
+    buildExportMesh() {
+        return this.buildMesh(Resolution.export)
     }
 
     update() {
         if (this.isUpdating) return
-
         this.isUpdating = true
-        const startTime = performance.now()
-        this.generateBaseGeometries()
-        const endTime1 = performance.now()
-        // console.log('generateBaseGeometries', endTime1 - startTime, 'ms')
-        this.makeHolesOperations(this.extrusionGeometry, this.material, this.settings)
-        const endTime2 = performance.now()
-        // console.log('makeHolesOperations', endTime2 - startTime, 'ms')
-        const root = this.processOperations()
-        const endTime3 = performance.now()
-        // console.log('processOperations', endTime3 - startTime, 'ms')
 
         if (this.renderedFinalGeometry) {
             this.scene.remove(this.renderedFinalGeometry)
             this.renderedFinalGeometry.geometry.dispose()
         }
-        // TODO : use target in evaluateHierarchy?
-        this.renderedFinalGeometry = this.evaluator.evaluateHierarchy(root)
-        this.renderedFinalGeometry.material = this.material
+        this.renderedFinalGeometry = this.buildMesh(Resolution.preview)
         this.scene.add(this.renderedFinalGeometry)
 
-        this.oldSettings = { ...this.settings }
         this.isUpdating = false
-        console.log('render done')
     }
 
 }
